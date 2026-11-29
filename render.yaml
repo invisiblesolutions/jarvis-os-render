@@ -1,0 +1,55 @@
+# JARVIS OS — OpenJarvis original con inferencia en la misma instancia.
+services:
+  - type: web
+    name: jarvis-os
+    runtime: python
+    plan: free
+    repo: https://github.com/open-jarvis/OpenJarvis
+    branch: main
+    autoDeployTrigger: 'off'
+    healthCheckPath: /health
+    envVars:
+      - key: OPENJARVIS_API_KEY
+        generateValue: true
+      - key: PYTHON_VERSION
+        value: '3.12.13'
+      - key: NODE_VERSION
+        value: '24.22.1'
+    buildCommand: |-
+      set -eu
+      mkdir -p .jarvis-runtime/llama
+      curl -fsSL --retry 2 https://github.com/ggml-org/llama.cpp/releases/download/b11690/llama-b11690-bin-ubuntu-x64.tar.gz -o .jarvis-runtime/llama.tar.gz
+      echo '8db3fd1dad291b2b136309bbd82de244f03910dbc468c8796a317ff1fa05346b  .jarvis-runtime/llama.tar.gz' | sha256sum -c -
+      tar -xzf .jarvis-runtime/llama.tar.gz -C .jarvis-runtime/llama
+      rm .jarvis-runtime/llama.tar.gz
+      curl -fsSL --retry 2 https://huggingface.co/QuantFactory/SmolLM2-135M-Instruct-GGUF/resolve/main/SmolLM2-135M-Instruct.Q4_K_M.gguf -o .jarvis-runtime/model.gguf
+      echo '8030f04528538d47bda434f6f0bdf3952c40a58123e4d5e755332f23731a8684  .jarvis-runtime/model.gguf' | sha256sum -c -
+      (cd frontend && npx --yes --package=npm@11.19.0 npm ci --ignore-scripts && npx --yes --package=npm@11.19.0 npm run build)
+      python -m pip install uv
+      uv export --frozen --no-dev --extra server --no-emit-project -o .jarvis-runtime/requirements.txt
+      python -m pip install --no-deps -r .jarvis-runtime/requirements.txt
+      python -m pip install --no-deps .
+    startCommand: |-
+      bash -c '
+        set -eu
+        llama_bin=$(find .jarvis-runtime/llama -type f -name llama-server -print -quit)
+        test -x "$llama_bin"
+        export LD_LIBRARY_PATH="$(dirname "$llama_bin")${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+        "$llama_bin" -m .jarvis-runtime/model.gguf --alias smollm2-135m --host 127.0.0.1 --port 8080 -c 1024 -t 1 -b 64 -ub 64 -np 1 -ngl 0 &
+        llama_pid=$!
+        trap "kill $llama_pid ${jarvis_pid:-} 2>/dev/null || true" EXIT
+        for attempt in $(seq 1 60); do
+          if curl -fsS --max-time 1 http://127.0.0.1:8080/health >/dev/null 2>&1; then
+            jarvis serve --host 0.0.0.0 --port "$PORT" --engine llamacpp --model smollm2-135m &
+            jarvis_pid=$!
+            trap "kill $llama_pid $jarvis_pid 2>/dev/null || true" EXIT
+            trap "exit 143" TERM
+            wait -n "$llama_pid" "$jarvis_pid"
+            exit $?
+          fi
+          kill -0 "$llama_pid"
+          sleep 1
+        done
+        echo "llama.cpp did not become ready" >&2
+        exit 1
+      '
