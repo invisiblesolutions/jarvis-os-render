@@ -25,7 +25,7 @@ services:
       curl -fsSL --retry 2 https://huggingface.co/QuantFactory/SmolLM2-135M-Instruct-GGUF/resolve/main/SmolLM2-135M-Instruct.Q4_K_M.gguf -o .jarvis-runtime/model.gguf
       echo '8030f04528538d47bda434f6f0bdf3952c40a58123e4d5e755332f23731a8684  .jarvis-runtime/model.gguf' | sha256sum -c -
       (cd frontend && npx --yes --package=npm@11.19.0 npm ci --ignore-scripts && npx --yes --package=npm@11.19.0 npm run build)
-      curl -fsSL --retry 2 https://raw.githubusercontent.com/invisiblesolutions/jarvis-os-render/d4f161c9b480d8b8c641ad90a54455c0c4f8b0cd/acceso.html -o src/openjarvis/server/static/acceso.html
+      curl -fsSL --retry 2 https://raw.githubusercontent.com/invisiblesolutions/jarvis-os-render/d4f161c9b480d8b8c641ad90a54455c0c4f8b0cd/acceso.html -o src/openjarvis/server/static/health-acceso.html
       python -m pip install uv
       uv export --frozen --no-dev --extra server --no-emit-project -o .jarvis-runtime/requirements.txt
       python -m pip install --no-deps -r .jarvis-runtime/requirements.txt
