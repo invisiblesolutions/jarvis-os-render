@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>Acceso a JARVIS OS</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; min-height: 100svh; display: grid; place-items: center; padding: 24px; background: #121418; color: #eee; font: 16px/1.5 system-ui, sans-serif; }
+  main { width: min(100%, 420px); padding: clamp(20px, 6vw, 36px); background: #1c2027; border: 1px solid #373e4a; border-radius: 18px; }
+  h1 { margin: 0 0 18px; font-size: 32px; line-height: 1.15; }
+  label { display: block; margin-bottom: 6px; }
+  input, button { width: 100%; min-height: 48px; border-radius: 8px; font: inherit; }
+  input { padding: 10px; color: #fff; background: #13171d; border: 1px solid #798498; }
+  button { margin-top: 12px; border: 0; background: #b5d5ff; color: #10233c; font-weight: 650; cursor: pointer; }
+  button:disabled { opacity: .65; }
+  p { margin: 12px 0 0; color: #d1dae7; }
+  a { color: #b5d5ff; }
+  #error { color: #ffb5ae; }
+</style>
+</head>
+<body>
+<main>
+  <h1>JARVIS OS</h1>
+  <form>
+    <label for="key">Clave de acceso</label>
+    <input id="key" type="password" required autocomplete="off" autocapitalize="none" spellcheck="false">
+    <button type="submit">Entrar al chat</button>
+    <p id="error" role="status" hidden></p>
+  </form>
+  <p>Usa <code>OPENJARVIS_API_KEY</code> desde <a href="https://dashboard.render.com/web/srv-dc5qq4c9v7es73bkt3q0/env">Environment en Render</a>.</p>
+</main>
+<script>
+  const form = document.querySelector('form');
+  const field = document.getElementById('key');
+  const button = form.querySelector('button');
+  const notice = document.getElementById('error');
+  form.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const key = field.value.trim();
+    if (!key) return;
+    button.disabled = true;
+    notice.hidden = true;
+    try {
+      const response = await fetch('/v1/models', {
+        headers: { Authorization: 'Bearer ' + key },
+        cache: 'no-store',
+        signal: AbortSignal.timeout(60000)
+      });
+      if (response.status === 401 || response.status === 403) {
+        throw new Error('La clave no coincide. Cópiala de Render y vuelve a intentar.');
+      }
+      if (!response.ok || !response.headers.get('content-type')?.includes('application/json')) {
+        throw new Error('El servicio está arrancando. Vuelve a intentar en unos segundos.');
+      }
+      const name = 'openjarvis-settings';
+      let settings = {};
+      try { settings = JSON.parse(localStorage.getItem(name)) || {}; } catch {}
+      localStorage.setItem(name, JSON.stringify({ ...settings, apiKey: key }));
+      location.replace('/');
+    } catch (error) {
+      notice.textContent = error.name === 'TimeoutError' ? 'Render sigue arrancando. Intenta otra vez.' : error.message;
+      notice.hidden = false;
+    } finally {
+      button.disabled = false;
+    }
+  });
+</script>
+</body>
+</html>
