@@ -9,8 +9,6 @@ services:
     autoDeployTrigger: 'off'
     healthCheckPath: /health
     envVars:
-      - key: OPENJARVIS_API_KEY
-        generateValue: true
       - key: PYTHON_VERSION
         value: '3.12.13'
       - key: NODE_VERSION
@@ -36,8 +34,9 @@ services:
       curl -fsSL --retry 2 https://raw.githubusercontent.com/invisiblesolutions/jarvis-os-render/bd100e53dcc49b47d2514f5d39c714c7cb7e97b8/integrations/test_cli_anything_bridge.py -o .jarvis-runtime/test_cli_anything_bridge.py
       python -c 'from pathlib import Path; p=Path("src/openjarvis/tools/__init__.py"); s=p.read_text(); p.write_text(s+"\nfrom openjarvis.tools import cli_anything_bridge\n"); p=Path("src/openjarvis/cli/serve.py"); s=p.read_text(); old=chr(34)+"think"+chr(34)+", "+chr(34)+"calculator"+chr(34)+", "+chr(34)+"web_search"+chr(34); assert old in s; p.write_text(s.replace(old,old+", "+chr(34)+"cli_anything"+chr(34),1))'
       cli-hub --help
-      PYTHONPATH=src/openjarvis/tools python -m unittest discover -s .jarvis-runtime -p test_cli_anything_bridge.py
       python -m pip install --no-deps .
+      sed -i 's/^import cli_anything_bridge as bridge$/from openjarvis.tools import cli_anything_bridge as bridge/' .jarvis-runtime/test_cli_anything_bridge.py
+      python -m unittest discover -s .jarvis-runtime -p test_cli_anything_bridge.py
       python -c 'import openjarvis.tools; from openjarvis.core.registry import ToolRegistry; t=ToolRegistry.create("cli_anything"); assert t.execute(action="status").success'
     startCommand: |-
       bash -c '
