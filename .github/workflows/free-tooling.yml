@@ -3,6 +3,9 @@ on:
   push:
     branches: [tooling/phase-1]
     paths: ['.github/workflows/free-tooling.yml']
+  pull_request:
+    branches: [main]
+    paths: ['.github/workflows/free-tooling.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -11,6 +14,7 @@ concurrency:
   cancel-in-progress: true
 jobs:
   verify:
+    if: github.event_name != 'pull_request' || (github.head_ref == 'tooling/phase-1' && github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -20,9 +24,9 @@ jobs:
           node-version: '22'
       - name: Install web QA tooling on standard public runner
         run: |
-          npm install --no-save --package-lock=false --ignore-scripts --no-audit --no-fund playwright@1 axe-core@4 lighthouse@12
+          npm install --no-save --package-lock=false --ignore-scripts --no-audit --no-fund playwright@1 axe-core@4 lighthouse@12 motion@12
           npx playwright install --with-deps chromium
-          npm ls playwright axe-core lighthouse
+          npm ls playwright axe-core lighthouse motion
       - name: Test browser, accessibility and performance against local fixture
         shell: bash
         run: |
@@ -51,3 +55,57 @@ jobs:
         run: |
           docker run --rm ghcr.io/gitleaks/gitleaks:v8.24.3 version
           docker run --rm ghcr.io/gitleaks/gitleaks:v8.24.3 --help >/dev/null
+  security:
+    if: github.event_name != 'pull_request' || (github.head_ref == 'tooling/phase-1' && github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: OWASP ZAP on synthetic local site only
+        run: |
+          mkdir -p /tmp/zap-fixture
+          echo '<html><head><title>Fixture</title></head><body>Local test</body></html>' >/tmp/zap-fixture/index.html
+          python3 -m http.server 8765 --bind 127.0.0.1 --directory /tmp/zap-fixture >/tmp/zap-http.log 2>&1 &
+          trap 'kill $! 2>/dev/null || true' EXIT
+          docker run --rm --network host ghcr.io/zaproxy/zaproxy:stable zap-baseline.py -t http://127.0.0.1:8765/ -m 1 -I
+      - name: Renovate CLI version
+        run: docker run --rm ghcr.io/renovatebot/renovate:latest --version
+  engineering:
+    if: github.event_name != 'pull_request' || (github.head_ref == 'tooling/phase-1' && github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Install CAD and GIS
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends blender freecad python3-qgis xvfb xauth
+      - name: Blender render and FreeCAD version
+        run: |
+          blender -b -noaudio --python-expr "import bpy; bpy.ops.mesh.primitive_cube_add(); assert bpy.context.object.type=='MESH'; print('Blender PASS')"
+          xvfb-run -a timeout 60 freecad --version
+      - name: QGIS geometry test
+        run: |
+          QT_QPA_PLATFORM=offscreen /usr/bin/python3 -c 'from qgis.core import QgsApplication,QgsGeometry; app=QgsApplication([],False); app.initQgis(); assert QgsGeometry.fromWkt("POINT (1 2)").asPoint().x()==1; print("QGIS PASS")'
+  audio:
+    if: github.event_name != 'pull_request' || (github.head_ref == 'tooling/phase-1' && github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install Whisper CPU without paid APIs
+        run: |
+          python -m pip install torch --index-url https://download.pytorch.org/whl/cpu
+          python -m pip install openai-whisper
+          python -c 'import whisper,torch; assert "tiny" in whisper.available_models(); print("Whisper import PASS",torch.__version__)'
+  automation:
+    if: github.event_name != 'pull_request' || (github.head_ref == 'tooling/phase-1' && github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: n8n CLI and Uptime Kuma images
+        run: |
+          docker run --rm -e N8N_DIAGNOSTICS_ENABLED=false -e N8N_VERSION_NOTIFICATIONS_ENABLED=false n8nio/n8n:latest --version
+          docker pull louislam/uptime-kuma:2
+          docker image inspect louislam/uptime-kuma:2 --format '{{.Id}}'
