@@ -72,20 +72,39 @@ jobs:
         run: docker run --rm ghcr.io/renovatebot/renovate:latest --version
   engineering:
     if: github.event_name != 'pull_request' || (github.head_ref == 'tooling/phase-1' && github.event.pull_request.head.repo.full_name == github.repository)
-    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - tool: blender
+            runner: ubuntu-24.04
+          - tool: qgis
+            runner: ubuntu-24.04
+          - tool: freecad
+            runner: ubuntu-22.04
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     steps:
-      - name: Install CAD and GIS
+      - name: Blender geometry smoke test
+        if: matrix.tool == 'blender'
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends blender freecad python3-qgis xvfb xauth
-      - name: Blender render and FreeCAD version
+          sudo apt-get install -y --no-install-recommends blender
+          blender -b -noaudio --python-exit-code 1 --python-expr "import bpy; bpy.ops.mesh.primitive_cube_add(); assert bpy.context.object.type=='MESH'; print('Blender PASS')"
+      - name: QGIS geometry smoke test
+        if: matrix.tool == 'qgis'
         run: |
-          blender -b -noaudio --python-expr "import bpy; bpy.ops.mesh.primitive_cube_add(); assert bpy.context.object.type=='MESH'; print('Blender PASS')"
-          xvfb-run -a timeout 60 freecad --version
-      - name: QGIS geometry test
-        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends python3-qgis
           QT_QPA_PLATFORM=offscreen /usr/bin/python3 -c 'from qgis.core import QgsApplication,QgsGeometry; app=QgsApplication([],False); app.initQgis(); assert QgsGeometry.fromWkt("POINT (1 2)").asPoint().x()==1; print("QGIS PASS")'
+      - name: FreeCAD geometry smoke test
+        if: matrix.tool == 'freecad'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends freecad-python3
+          lib="$(find /usr/lib -name FreeCAD.so -print -quit)"
+          test -n "$lib"
+          QT_QPA_PLATFORM=offscreen PYTHONPATH="$(dirname "$lib")" /usr/bin/python3 -c 'import FreeCAD,Part; assert abs(Part.makeBox(2,3,4).Volume-24)<1e-6; print("FreeCAD PASS")'
   audio:
     if: github.event_name != 'pull_request' || (github.head_ref == 'tooling/phase-1' && github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ubuntu-24.04
