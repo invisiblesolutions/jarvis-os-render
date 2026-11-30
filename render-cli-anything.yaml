@@ -29,19 +29,19 @@ services:
       python -m pip install --no-deps -r .jarvis-runtime/requirements.txt
       python -m venv .jarvis-runtime/cli-hub
       .jarvis-runtime/cli-hub/bin/python -m pip install cli-anything-hub==0.4.1
-      export PATH="$PWD/.jarvis-runtime/cli-hub/bin:$PATH"
       curl -fsSL --retry 2 https://raw.githubusercontent.com/invisiblesolutions/jarvis-os-render/bd100e53dcc49b47d2514f5d39c714c7cb7e97b8/integrations/cli_anything_bridge.py -o src/openjarvis/tools/cli_anything_bridge.py
       curl -fsSL --retry 2 https://raw.githubusercontent.com/invisiblesolutions/jarvis-os-render/bd100e53dcc49b47d2514f5d39c714c7cb7e97b8/integrations/test_cli_anything_bridge.py -o .jarvis-runtime/test_cli_anything_bridge.py
       python -c 'from pathlib import Path; p=Path("src/openjarvis/tools/__init__.py"); s=p.read_text(); p.write_text(s+"\nfrom openjarvis.tools import cli_anything_bridge\n"); p=Path("src/openjarvis/cli/serve.py"); s=p.read_text(); old=chr(34)+"think"+chr(34)+", "+chr(34)+"calculator"+chr(34)+", "+chr(34)+"web_search"+chr(34); assert old in s; p.write_text(s.replace(old,old+", "+chr(34)+"cli_anything"+chr(34),1))'
-      cli-hub --help
+      .jarvis-runtime/cli-hub/bin/cli-hub --help
       python -m pip install --no-deps .
       sed -i 's/^import cli_anything_bridge as bridge$/from openjarvis.tools import cli_anything_bridge as bridge/' .jarvis-runtime/test_cli_anything_bridge.py
       python -m unittest discover -s .jarvis-runtime -p test_cli_anything_bridge.py
-      python -c 'import openjarvis.tools; from openjarvis.core.registry import ToolRegistry; t=ToolRegistry.create("cli_anything"); assert t.execute(action="status").success'
+      PATH="$PATH:$PWD/.jarvis-runtime/cli-hub/bin" python -c 'import openjarvis.tools; from openjarvis.core.registry import ToolRegistry; t=ToolRegistry.create("cli_anything"); assert t.execute(action="status").success and "true" in t.execute(action="status").content'
+      jarvis --help >/dev/null
     startCommand: |-
       bash -c '
         set -eu
-        export PATH="$PWD/.jarvis-runtime/cli-hub/bin:$PATH"
+        export PATH="$PATH:$PWD/.jarvis-runtime/cli-hub/bin"
         llama_bin=$(find .jarvis-runtime/llama -type f -name llama-server -print -quit)
         test -x "$llama_bin"
         export LD_LIBRARY_PATH="$(dirname "$llama_bin")${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
