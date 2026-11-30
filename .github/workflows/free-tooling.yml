@@ -128,3 +128,81 @@ jobs:
           docker run --rm -e N8N_DIAGNOSTICS_ENABLED=false -e N8N_VERSION_NOTIFICATIONS_ENABLED=false n8nio/n8n:latest --version
           docker pull louislam/uptime-kuma:2
           docker image inspect louislam/uptime-kuma:2 --format '{{.Id}}'
+
+  promptfoo:
+    if: github.event_name != 'pull_request' || (github.head_ref == 'tooling/phase-1' && github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      PROMPTFOO_DISABLE_TELEMETRY: '1'
+    steps:
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install official Promptfoo and evaluate synthetic output
+        run: |
+          cd "$RUNNER_TEMP"
+          npm install --no-audit --no-fund --save-exact promptfoo@0.125.1
+          ./node_modules/.bin/promptfoo --version
+          cat > promptfooconfig.yaml <<'YAML'
+          prompts:
+            - '{{answer}}'
+          providers:
+            - echo
+          tests:
+            - vars:
+                answer: 'source verified'
+              assert:
+                - type: equals
+                  value: 'source verified'
+          YAML
+          ./node_modules/.bin/promptfoo eval --no-cache -c promptfooconfig.yaml
+  comfyui:
+    if: github.event_name != 'pull_request' || (github.head_ref == 'tooling/phase-1' && github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install official ComfyUI CPU (no model downloads or paid APIs)
+        run: |
+          cd "$RUNNER_TEMP"
+          git clone --depth 1 --branch v0.46.0 https://github.com/Comfy-Org/ComfyUI.git
+          cd ComfyUI
+          python -m pip install torch torchvision torchaudio --index-url https://download.pytorch.org/whl/cpu
+          python -m pip install -r requirements.txt
+      - name: Verify local ComfyUI server and run deterministic image graph
+        run: |
+          cd "$RUNNER_TEMP/ComfyUI"
+          python main.py --cpu --listen 127.0.0.1 --port 8188 --disable-all-custom-nodes > "$RUNNER_TEMP/comfy.log" 2>&1 &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true; tail -n 60 "$RUNNER_TEMP/comfy.log"' EXIT
+          python - <<'PY'
+          import time, json, urllib.request, pathlib
+          base='http://127.0.0.1:8188'
+          def get(path):
+              with urllib.request.urlopen(base+path, timeout=5) as r: return json.load(r)
+          for i in range(90):
+              try:
+                  assert 'EmptyImage' in get('/object_info')
+                  break
+              except Exception: time.sleep(2)
+          else: raise RuntimeError('Server did not start')
+          graph={'1':{'class_type':'EmptyImage','inputs':{'width':64,'height':64,'batch_size':1,'color':16711680}},'2':{'class_type':'SaveImage','inputs':{'images':['1',0],'filename_prefix':'neural_fixture'}}}
+          req=urllib.request.Request(base+'/prompt', data=json.dumps({'prompt':graph}).encode(),headers={'Content-Type':'application/json'})
+          with urllib.request.urlopen(req, timeout=10) as r: prompt_id=json.load(r)['prompt_id']
+          for i in range(60):
+              result=get('/history/'+prompt_id)
+              if prompt_id in result:
+                  assert result[prompt_id]['status']['status_str']=='success', result
+                  from PIL import Image
+                  files=list(pathlib.Path('output').glob('neural_fixture*.png'))
+                  assert files
+                  im=Image.open(files[0]).convert('RGB')
+                  assert im.size==(64,64) and im.getpixel((10,10))==(255,0,0)
+                  print('ComfyUI CPU graph PASS')
+                  break
+              time.sleep(2)
+          else: raise RuntimeError('Graph timed out')
+          PY
