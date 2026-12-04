@@ -1,0 +1,259 @@
+name: Free tooling smoke test
+on:
+  push:
+    branches: [tooling/phase-1]
+    paths: ['.github/workflows/free-tooling.yml']
+  pull_request:
+    branches: [main]
+    paths: ['.github/workflows/free-tooling.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: free-tooling-phase-1
+  cancel-in-progress: true
+jobs:
+  verify:
+    if: github.event_name != 'pull_request' || (github.head_ref == 'tooling/phase-1' && github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install web QA tooling on standard public runner
+        run: |
+          npm install --no-save --package-lock=false --ignore-scripts --no-audit --no-fund playwright@1 axe-core@4 lighthouse@12 motion@12
+          npx playwright install --with-deps chromium
+          npm ls playwright axe-core lighthouse motion
+      - name: Test browser, accessibility and performance against local fixture
+        shell: bash
+        run: |
+          mkdir -p /tmp/qa-fixture
+          printf '%s\n' '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>QA fixture</title></head><body><main><h1>QA fixture</h1><button type="button">Test</button></main></body></html>' > /tmp/qa-fixture/index.html
+          python3 -m http.server 8765 --bind 127.0.0.1 --directory /tmp/qa-fixture >/tmp/qa-http.log 2>&1 &
+          server=$!
+          trap 'kill "$server" || true' EXIT
+          for i in $(seq 1 20); do curl -fsS http://127.0.0.1:8765/ >/dev/null && break; sleep 1; done
+          node <<'JS'
+          const {chromium}=require('playwright');
+          const assert=require('node:assert/strict');
+          (async()=>{const browser=await chromium.launch({headless:true});try{const page=await browser.newPage();await page.goto('http://127.0.0.1:8765/');assert.equal(await page.title(),'QA fixture');await page.addScriptTag({path:require.resolve('axe-core')});const result=await page.evaluate(()=>axe.run());assert.equal(result.violations.length,0,JSON.stringify(result.violations));console.log('Playwright and axe-core PASS');}finally{await browser.close();}})().catch(e=>{console.error(e);process.exitCode=1});
+          JS
+          export CHROME_PATH="$(node -p "require('playwright').chromium.executablePath()")"
+          npx lighthouse http://127.0.0.1:8765/ --quiet --chrome-flags="--headless --no-sandbox" --only-categories=performance,accessibility,seo --output=json --output-path=/tmp/lighthouse.json
+          node -e 'const x=require("/tmp/lighthouse.json"); if(x.runtimeError) throw Error(x.runtimeError.message); console.log(Object.fromEntries(Object.entries(x.categories).map(([k,v])=>[k,v.score])))'
+      - name: Install and verify FFmpeg
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y ffmpeg
+          ffmpeg -version | head -n 1
+          ffmpeg -v error -f lavfi -i color=c=black:s=320x180:r=24 -t 1 -c:v libx264 -y /tmp/test.mp4
+          ffprobe -v error -show_entries format=duration /tmp/test.mp4
+      - name: Check secret scanner executable
+        run: |
+          docker run --rm ghcr.io/gitleaks/gitleaks:v8.24.3 version
+          docker run --rm ghcr.io/gitleaks/gitleaks:v8.24.3 --help >/dev/null
+  security:
+    if: github.event_name != 'pull_request' || (github.head_ref == 'tooling/phase-1' && github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: OWASP ZAP on synthetic local site only
+        run: |
+          mkdir -p /tmp/zap-fixture
+          echo '<html><head><title>Fixture</title></head><body>Local test</body></html>' >/tmp/zap-fixture/index.html
+          python3 -m http.server 8765 --bind 127.0.0.1 --directory /tmp/zap-fixture >/tmp/zap-http.log 2>&1 &
+          trap 'kill $! 2>/dev/null || true' EXIT
+          docker run --rm --network host ghcr.io/zaproxy/zaproxy:stable zap-baseline.py -t http://127.0.0.1:8765/ -m 1 -I
+      - name: Renovate CLI version
+        run: docker run --rm ghcr.io/renovatebot/renovate:latest --version
+  engineering:
+    if: github.event_name != 'pull_request' || (github.head_ref == 'tooling/phase-1' && github.event.pull_request.head.repo.full_name == github.repository)
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - tool: blender
+            runner: ubuntu-24.04
+          - tool: qgis
+            runner: ubuntu-24.04
+          - tool: freecad
+            runner: ubuntu-22.04
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    steps:
+      - name: Blender geometry smoke test
+        if: matrix.tool == 'blender'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends blender
+          blender -b -noaudio --python-exit-code 1 --python-expr "import bpy; bpy.ops.mesh.primitive_cube_add(); assert bpy.context.object.type=='MESH'; print('Blender PASS')"
+      - name: QGIS geometry smoke test
+        if: matrix.tool == 'qgis'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends python3-qgis
+          QT_QPA_PLATFORM=offscreen /usr/bin/python3 -c 'from qgis.core import QgsApplication,QgsGeometry; app=QgsApplication([],False); app.initQgis(); assert QgsGeometry.fromWkt("POINT (1 2)").asPoint().x()==1; print("QGIS PASS")'
+      - name: FreeCAD geometry smoke test
+        if: matrix.tool == 'freecad'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends freecad-python3
+          lib="$(find /usr/lib -name FreeCAD.so -print -quit)"
+          test -n "$lib"
+          QT_QPA_PLATFORM=offscreen PYTHONPATH="$(dirname "$lib")" /usr/bin/python3 -c 'import FreeCAD,Part; assert abs(Part.makeBox(2,3,4).Volume-24)<1e-6; print("FreeCAD PASS")'
+  audio:
+    if: github.event_name != 'pull_request' || (github.head_ref == 'tooling/phase-1' && github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install Whisper CPU without paid APIs
+        run: |
+          python -m pip install torch --index-url https://download.pytorch.org/whl/cpu
+          python -m pip install openai-whisper
+          python -c 'import whisper,torch; assert "tiny" in whisper.available_models(); print("Whisper import PASS",torch.__version__)'
+  automation:
+    if: github.event_name != 'pull_request' || (github.head_ref == 'tooling/phase-1' && github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: n8n CLI and Uptime Kuma images
+        run: |
+          docker run --rm -e N8N_DIAGNOSTICS_ENABLED=false -e N8N_VERSION_NOTIFICATIONS_ENABLED=false n8nio/n8n:latest --version
+          docker pull louislam/uptime-kuma:2
+          docker image inspect louislam/uptime-kuma:2 --format '{{.Id}}'
+
+  promptfoo:
+    if: github.event_name != 'pull_request' || (github.head_ref == 'tooling/phase-1' && github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      PROMPTFOO_DISABLE_TELEMETRY: '1'
+    steps:
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install official Promptfoo and evaluate synthetic output
+        run: |
+          cd "$RUNNER_TEMP"
+          npm install --no-audit --no-fund --save-exact promptfoo@0.125.1
+          ./node_modules/.bin/promptfoo --version
+          cat > promptfooconfig.yaml <<'YAML'
+          prompts:
+            - '{{answer}}'
+          providers:
+            - echo
+          tests:
+            - vars:
+                answer: 'source verified'
+              assert:
+                - type: equals
+                  value: 'source verified'
+          YAML
+          ./node_modules/.bin/promptfoo eval --no-cache -c promptfooconfig.yaml --output positive.json
+          test -s positive.json
+          # A wrong expected value must cause an assertion failure, not a silent pass.
+          sed "s/value: 'source verified'/value: 'wrong expected output'/" promptfooconfig.yaml > negative.yaml
+          grep -q "wrong expected output" negative.yaml
+          set +e
+          PROMPTFOO_FAILED_TEST_EXIT_CODE=100 ./node_modules/.bin/promptfoo eval --no-cache -c negative.yaml --output negative.json
+          rc=$?
+          set -e
+          test "$rc" -eq 100
+          test -s negative.json
+          node - <<'JS'
+          const assert = require('node:assert/strict');
+          const fs = require('node:fs');
+          for (const [file, expected] of [['positive.json', true], ['negative.json', false]]) {
+            const doc = JSON.parse(fs.readFileSync(file,'utf8'));
+            const rows = doc.results?.results;
+            assert.ok(Array.isArray(rows) && rows.length === 1, 'Expected exactly one eval row');
+            assert.equal(rows[0].success, expected);
+            const row = rows[0];
+            // A failed assertion can populate row.error with its reason.
+            // Distinguish assertion failures from provider/execution errors.
+            assert.equal(row.failureReason, expected ? 0 : 1);
+            assert.equal(row.response?.output, 'source verified');
+            assert.ok(!row.response?.error, 'Unexpected provider error');
+            assert.equal(row.gradingResult?.pass, expected);
+            assert.equal(doc.results.stats.errors, 0);
+            assert.equal(doc.results.stats.successes, expected ? 1 : 0);
+            assert.equal(doc.results.stats.failures, expected ? 0 : 1);
+          }
+          console.log('Promptfoo positive and negative assertion controls PASS');
+          JS
+  comfyui:
+    if: github.event_name != 'pull_request' || (github.head_ref == 'tooling/phase-1' && github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install official ComfyUI CPU (no model downloads or paid APIs)
+        run: |
+          cd "$RUNNER_TEMP"
+          git clone --depth 1 --branch v0.46.0 https://github.com/Comfy-Org/ComfyUI.git
+          cd ComfyUI
+          python -m pip install torch torchvision torchaudio --index-url https://download.pytorch.org/whl/cpu
+          python -m pip install -r requirements.txt
+      - name: Verify local ComfyUI server and run deterministic image graph
+        run: |
+          cd "$RUNNER_TEMP/ComfyUI"
+          python main.py --cpu --listen 127.0.0.1 --port 8188 --disable-all-custom-nodes > "$RUNNER_TEMP/comfy.log" 2>&1 &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true; tail -n 60 "$RUNNER_TEMP/comfy.log"' EXIT
+          python - <<'PY'
+          import time, json, urllib.request, pathlib
+          base='http://127.0.0.1:8188'
+          def get(path):
+              with urllib.request.urlopen(base+path, timeout=5) as r: return json.load(r)
+          for i in range(90):
+              try:
+                  assert 'EmptyImage' in get('/object_info')
+                  break
+              except Exception: time.sleep(2)
+          else: raise RuntimeError('Server did not start')
+          info=get('/object_info')
+          assert all(n in info for n in ('EmptyImage','SolidMask','ImageCompositeMasked','SaveImage'))
+          graph={
+              '1':{'class_type':'EmptyImage','inputs':{'width':64,'height':64,'batch_size':1,'color':16711680}},
+              '2':{'class_type':'EmptyImage','inputs':{'width':16,'height':16,'batch_size':1,'color':65280}},
+              '3':{'class_type':'SolidMask','inputs':{'value':1.0,'width':16,'height':16}},
+              '4':{'class_type':'ImageCompositeMasked','inputs':{'destination':['1',0],'source':['2',0],'mask':['3',0],'x':16,'y':24,'resize_source':False}},
+              '5':{'class_type':'SaveImage','inputs':{'images':['4',0],'filename_prefix':'neural_mask_fixture'}}
+          }
+          req=urllib.request.Request(base+'/prompt', data=json.dumps({'prompt':graph}).encode(),headers={'Content-Type':'application/json'})
+          with urllib.request.urlopen(req, timeout=10) as r: prompt_id=json.load(r)['prompt_id']
+          for i in range(60):
+              result=get('/history/'+prompt_id)
+              if prompt_id in result:
+                  assert result[prompt_id]['status']['status_str']=='success', result
+                  from PIL import Image
+                  images=result[prompt_id]['outputs']['5']['images']
+                  assert len(images)==1 and images[0]['type']=='output'
+                  file=pathlib.Path('output')/images[0]['subfolder']/images[0]['filename']
+                  assert file.resolve().is_relative_to(pathlib.Path('output').resolve())
+                  with Image.open(file) as raw:
+                      im=raw.convert('RGB')
+                  assert im.size==(64,64)
+                  inside=outside=0
+                  for y in range(64):
+                      for x in range(64):
+                          authorized=16<=x<32 and 24<=y<40
+                          expected=(0,255,0) if authorized else (255,0,0)
+                          assert im.getpixel((x,y))==expected, (x,y,im.getpixel((x,y)),expected)
+                          inside+=int(authorized)
+                          outside+=int(not authorized)
+                  assert inside==256 and outside==3840
+                  print('ComfyUI CPU masked graph PASS: 256 edited pixels, 3840 preserved, 0 outside changes')
+                  break
+              time.sleep(2)
+          else: raise RuntimeError('Graph timed out')
+          PY
