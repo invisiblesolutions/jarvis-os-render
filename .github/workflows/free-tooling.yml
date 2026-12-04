@@ -175,7 +175,16 @@ jobs:
             const rows = doc.results?.results;
             assert.ok(Array.isArray(rows) && rows.length === 1, 'Expected exactly one eval row');
             assert.equal(rows[0].success, expected);
-            assert.ok(!rows[0].error, 'Unexpected provider error');
+            const row = rows[0];
+            // A failed assertion can populate row.error with its reason.
+            // Distinguish assertion failures from provider/execution errors.
+            assert.equal(row.failureReason, expected ? 0 : 1);
+            assert.equal(row.response?.output, 'source verified');
+            assert.ok(!row.response?.error, 'Unexpected provider error');
+            assert.equal(row.gradingResult?.pass, expected);
+            assert.equal(doc.results.stats.errors, 0);
+            assert.equal(doc.results.stats.successes, expected ? 1 : 0);
+            assert.equal(doc.results.stats.failures, expected ? 0 : 1);
           }
           console.log('Promptfoo positive and negative assertion controls PASS');
           JS
