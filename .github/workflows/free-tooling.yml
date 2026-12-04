@@ -156,7 +156,29 @@ jobs:
                 - type: equals
                   value: 'source verified'
           YAML
-          ./node_modules/.bin/promptfoo eval --no-cache -c promptfooconfig.yaml
+          ./node_modules/.bin/promptfoo eval --no-cache -c promptfooconfig.yaml --output positive.json
+          test -s positive.json
+          # A wrong expected value must cause an assertion failure, not a silent pass.
+          sed "s/value: 'source verified'/value: 'wrong expected output'/" promptfooconfig.yaml > negative.yaml
+          grep -q "wrong expected output" negative.yaml
+          set +e
+          PROMPTFOO_FAILED_TEST_EXIT_CODE=100 ./node_modules/.bin/promptfoo eval --no-cache -c negative.yaml --output negative.json
+          rc=$?
+          set -e
+          test "$rc" -eq 100
+          test -s negative.json
+          node - <<'JS'
+          const assert = require('node:assert/strict');
+          const fs = require('node:fs');
+          for (const [file, expected] of [['positive.json', true], ['negative.json', false]]) {
+            const doc = JSON.parse(fs.readFileSync(file,'utf8'));
+            const rows = doc.results?.results;
+            assert.ok(Array.isArray(rows) && rows.length === 1, 'Expected exactly one eval row');
+            assert.equal(rows[0].success, expected);
+            assert.ok(!rows[0].error, 'Unexpected provider error');
+          }
+          console.log('Promptfoo positive and negative assertion controls PASS');
+          JS
   comfyui:
     if: github.event_name != 'pull_request' || (github.head_ref == 'tooling/phase-1' && github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ubuntu-24.04
@@ -189,7 +211,15 @@ jobs:
                   break
               except Exception: time.sleep(2)
           else: raise RuntimeError('Server did not start')
-          graph={'1':{'class_type':'EmptyImage','inputs':{'width':64,'height':64,'batch_size':1,'color':16711680}},'2':{'class_type':'SaveImage','inputs':{'images':['1',0],'filename_prefix':'neural_fixture'}}}
+          info=get('/object_info')
+          assert all(n in info for n in ('EmptyImage','SolidMask','ImageCompositeMasked','SaveImage'))
+          graph={
+              '1':{'class_type':'EmptyImage','inputs':{'width':64,'height':64,'batch_size':1,'color':16711680}},
+              '2':{'class_type':'EmptyImage','inputs':{'width':16,'height':16,'batch_size':1,'color':65280}},
+              '3':{'class_type':'SolidMask','inputs':{'value':1.0,'width':16,'height':16}},
+              '4':{'class_type':'ImageCompositeMasked','inputs':{'destination':['1',0],'source':['2',0],'mask':['3',0],'x':16,'y':24,'resize_source':False}},
+              '5':{'class_type':'SaveImage','inputs':{'images':['4',0],'filename_prefix':'neural_mask_fixture'}}
+          }
           req=urllib.request.Request(base+'/prompt', data=json.dumps({'prompt':graph}).encode(),headers={'Content-Type':'application/json'})
           with urllib.request.urlopen(req, timeout=10) as r: prompt_id=json.load(r)['prompt_id']
           for i in range(60):
@@ -197,11 +227,23 @@ jobs:
               if prompt_id in result:
                   assert result[prompt_id]['status']['status_str']=='success', result
                   from PIL import Image
-                  files=list(pathlib.Path('output').glob('neural_fixture*.png'))
-                  assert files
-                  im=Image.open(files[0]).convert('RGB')
-                  assert im.size==(64,64) and im.getpixel((10,10))==(255,0,0)
-                  print('ComfyUI CPU graph PASS')
+                  images=result[prompt_id]['outputs']['5']['images']
+                  assert len(images)==1 and images[0]['type']=='output'
+                  file=pathlib.Path('output')/images[0]['subfolder']/images[0]['filename']
+                  assert file.resolve().is_relative_to(pathlib.Path('output').resolve())
+                  with Image.open(file) as raw:
+                      im=raw.convert('RGB')
+                  assert im.size==(64,64)
+                  inside=outside=0
+                  for y in range(64):
+                      for x in range(64):
+                          authorized=16<=x<32 and 24<=y<40
+                          expected=(0,255,0) if authorized else (255,0,0)
+                          assert im.getpixel((x,y))==expected, (x,y,im.getpixel((x,y)),expected)
+                          inside+=int(authorized)
+                          outside+=int(not authorized)
+                  assert inside==256 and outside==3840
+                  print('ComfyUI CPU masked graph PASS: 256 edited pixels, 3840 preserved, 0 outside changes')
                   break
               time.sleep(2)
           else: raise RuntimeError('Graph timed out')
