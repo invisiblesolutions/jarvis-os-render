@@ -1,0 +1,106 @@
+name: Upstream EHR synthetic integration
+on:
+  push:
+    branches: [tooling/bahmni-upstream-smoke]
+    paths: ['.github/workflows/bahmni-upstream-smoke.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  upstream:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      TZ: America/Lima
+      COMPOSE_PROFILES: emr
+    steps:
+      - name: Clone exact upstream revision
+        run: |
+          git clone https://github.com/Bahmni/bahmni-docker.git upstream
+          git -C upstream checkout --detach 84b0559a76d43c6795df8c6302d52ad8292c4832
+          git -C upstream rev-parse HEAD
+          git -C upstream archive --format=zip --output="$RUNNER_TEMP/bahmni-upstream.zip" HEAD
+      - name: Archive upstream source
+        uses: actions/upload-artifact@v4
+        with:
+          name: bahmni-upstream-source
+          path: ${{ runner.temp }}/bahmni-upstream.zip
+          retention-days: 7
+      - name: Validate and start upstream clinical engine
+        working-directory: upstream/bahmni-lite
+        run: |
+          cat > docker-compose.override.yml <<'EOF'
+          services:
+            openmrs:
+              ports:
+                - "127.0.0.1:18080:8080"
+          EOF
+          docker compose config --quiet
+          docker compose config --images
+          docker compose up -d bahmni-config openmrs
+      - name: Synthetic patient and longitudinal encounter persistence
+        working-directory: upstream/bahmni-lite
+        run: |
+          python3 - <<'PY'
+          import base64, datetime, json, subprocess, time, urllib.request, urllib.error, uuid
+          root='http://127.0.0.1:18080/openmrs/ws/rest/v1/'
+          # Official upstream default credentials ONLY on the ephemeral isolated runner.
+          headers={'Authorization':'Basic '+base64.b64encode(b'superman:Admin123').decode(),'Content-Type':'application/json'}
+          def call(path,payload=None,auth=True):
+              req=urllib.request.Request(root+path,data=None if payload is None else json.dumps(payload).encode(),headers=headers if auth else {},method='GET' if payload is None else 'POST')
+              try:
+                  with urllib.request.urlopen(req,timeout=25) as r: return json.load(r)
+              except urllib.error.HTTPError as e:
+                  raise RuntimeError(f'{path}: HTTP {e.code}: {e.read().decode()[:1000]}') from e
+          def ready():
+              for _ in range(80):
+                  try:
+                      if call('session').get('authenticated') is True: return
+                  except Exception: pass
+                  time.sleep(10)
+              raise RuntimeError('OpenMRS did not become ready')
+          ready()
+          print('PASS upstream authenticated REST')
+          # Do not touch live clinical systems or patient data.
+          req=urllib.request.Request(root+'patient',headers={})
+          try:
+              with urllib.request.urlopen(req,timeout=15) as r:
+                  assert r.status in (401,403), 'anonymous patient access permitted'
+          except urllib.error.HTTPError as e:
+              assert e.code in (401,403), e.code
+          print('PASS anonymous access rejected')
+          def first(resource):
+              rows=call(resource+'?limit=100&v=full')['results']
+              return next(x['uuid'] for x in rows if not x.get('retired') and not x.get('voided'))
+          loc=first('location')
+          suffix=uuid.uuid4().hex[:10]
+          typ=call('patientidentifiertype',{'name':'CI synthetic '+suffix,'description':'Ephemeral synthetic test only','required':False,'locationBehavior':'NOT_USED'})['uuid']
+          p=call('patient',{'person':{'gender':'F','birthdate':'1990-01-01','names':[{'givenName':'Prueba','familyName':'Sintetica'}]},'identifiers':[{'identifier':'CI-'+suffix,'identifierType':typ,'preferred':True}]})['uuid']
+          print('PASS create synthetic patient')
+          provider=first('provider')
+          role=first('encounterrole')
+          etype=call('encountertype',{'name':'CI consulta '+suffix,'description':'Synthetic test only'})['uuid']
+          now=datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%S.000+0000')
+          def encounter():
+              return call('encounter',{'patient':p,'encounterDatetime':now,'location':loc,'encounterType':etype,'encounterProviders':[{'provider':provider,'encounterRole':role}]})['uuid']
+          ids=[encounter(),encounter()]
+          def verify():
+              assert call('patient/'+p)['uuid']==p
+              for e in ids:
+                  item=call('encounter/'+e+'?v=full')
+                  assert item['uuid']==e and item['patient']['uuid']==p
+          verify()
+          print('PASS two encounters associated with the same patient')
+          subprocess.run(['docker','compose','restart','openmrsdb','openmrs'],check=True)
+          ready()
+          verify()
+          print('PASS patient and encounters persist after database and application restart')
+          PY
+      - name: Container diagnostics
+        if: always()
+        working-directory: upstream/bahmni-lite
+        run: docker compose ps -a; docker compose logs --tail=60 openmrs openmrsdb
+      - name: Remove synthetic environment
+        if: always()
+        working-directory: upstream/bahmni-lite
+        run: docker compose down --volumes --remove-orphans
